@@ -15,6 +15,15 @@ struct AttentionConfig {
     bool shared_kv_projection;
 };
 
+struct VisionConfig {
+    explicit VisionConfig(const nlohmann::json &vision);
+
+    size_t patch_dim;
+    size_t embed_dim;
+    size_t table_size;
+    float epsilon;
+};
+
 struct AudioConfig {
     explicit AudioConfig(const nlohmann::json &audio);
 
@@ -30,10 +39,13 @@ struct TextConfig {
     size_t vocab_size;
     size_t heads;
     size_t max_positions;
+    size_t sliding_window;
+    bool bidirectional_vision;
     float epsilon;
     float logit_softcap;
     runtime::DataType dtype;
     std::vector<AttentionConfig> attention;
+    std::optional<VisionConfig> vision;
     std::optional<AudioConfig> audio;
 };
 

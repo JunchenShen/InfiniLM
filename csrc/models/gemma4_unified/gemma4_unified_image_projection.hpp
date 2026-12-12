@@ -1,14 +1,14 @@
 #pragma once
 
-#include "../../config/model_config.hpp"
 #include "../../layers/linear/linear.hpp"
 #include "../../layers/normalization/layer_norm.hpp"
+#include "gemma4_unified_config.hpp"
 
 namespace infinilm::models::gemma4_unified {
 
 class ImageProjection final : public weights::ModelWeights {
 public:
-    ImageProjection(runtime::Runtime &runtime, const nlohmann::json &config,
+    ImageProjection(runtime::Runtime &runtime, const VisionConfig &config,
                     size_t text_size, runtime::DataType dtype);
     runtime::Tensor forward(runtime::Runtime &runtime, runtime::Tensor pixels,
                             const runtime::Tensor &positions) const;
@@ -20,11 +20,5 @@ private:
     std::shared_ptr<layers::linear::ReplicatedLinear> patch_dense_, projection_;
     runtime::Tensor positions_, rms_weight_;
 };
-
-// Only sliding layers allow a patch to see later patches of the same image.
-// The mask contains only host-side sequence metadata, never model activations.
-runtime::Tensor make_image_attention_mask(runtime::Runtime &runtime, size_t seq,
-                                          size_t window, runtime::DataType dtype,
-                                          const std::vector<size_t> &spans);
 
 } // namespace infinilm::models::gemma4_unified

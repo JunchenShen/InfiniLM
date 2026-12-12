@@ -1,5 +1,6 @@
 #include "gemma4_unified_attention.hpp"
 #include "../../execution/submit.hpp"
+#include <algorithm>
 #include <limits>
 
 namespace infinilm::models::gemma4_unified {
@@ -35,26 +36,55 @@ Tensor matrix_product(Runtime &runtime, const Tensor &lhs, const Tensor &rhs) {
     return out;
 }
 
-void mask_scores(Runtime &runtime, const Tensor &scores, size_t window) {
-    constexpr double negative_inf = -std::numeric_limits<double>::infinity();
-    const auto device = runtime.device().type();
-    const auto queries = static_cast<int64_t>(scores->size(1));
-    const auto keys = static_cast<int64_t>(scores->size(2));
-    const auto offset = keys - queries;
-    auto mask = Tensor::empty(runtime, {scores->size(1), scores->size(2)}, scores->dtype());
-    if (queries > 1) {
-        submit<Fill>(runtime, Fill::DefaultConfig(device), mask, negative_inf, mask);
-        submit<Triu>(runtime, Triu::DefaultConfig(device), mask, offset + 1, mask);
-        submit<Add>(runtime, Add::DefaultConfig(device), scores, mask, scores);
-    }
-    if (window != 0 && scores->size(2) > window) {
-        submit<Fill>(runtime, Fill::DefaultConfig(device), mask, negative_inf, mask);
-        submit<Tril>(runtime, Tril::DefaultConfig(device), mask, offset - static_cast<int64_t>(window), mask);
-        submit<Add>(runtime, Add::DefaultConfig(device), scores, mask, scores);
-    }
+size_t visible_past(size_t past, size_t window) {
+    return window ? std::min(past, window - 1) : past;
 }
 
 } // namespace
+
+AttentionMasks make_attention_masks(Runtime &runtime, const TextConfig &config, size_t seq, size_t past,
+                                    const std::optional<std::vector<size_t>> &image_spans) {
+    if (seq == 1) {
+        return {};
+    }
+    constexpr double negative_inf = -std::numeric_limits<double>::infinity();
+    const auto device = runtime.device().type();
+    auto causal = [&](size_t prefix) {
+        auto mask = Tensor::empty(runtime, {seq, prefix + seq}, config.dtype);
+        submit<Fill>(runtime, Fill::DefaultConfig(device), mask, negative_inf, mask);
+        submit<Triu>(runtime, Triu::DefaultConfig(device), mask, static_cast<int64_t>(prefix + 1), mask);
+        return mask;
+    };
+
+    auto full = causal(past);
+    const auto window = config.sliding_window;
+    const bool vision = config.bidirectional_vision && image_spans.has_value();
+    if (!vision && past + seq <= window) {
+        return {full, full};
+    }
+
+    const auto prefix = visible_past(past, window);
+    auto sliding = causal(prefix);
+    // Only sliding layers see future patches in the same image. Apply the
+    // window lower bound last, including for images larger than the window.
+    if (vision) {
+        const auto &spans = *image_spans;
+        for (size_t i = 0; i < spans.size(); i += 2) {
+            const auto start = spans[i];
+            const auto length = spans[i + 1] - start;
+            auto block = sliding->narrow({{0, start, length}, {1, prefix + start, length}});
+            submit<Fill>(runtime, Fill::DefaultConfig(device), block, 0.0, block);
+        }
+    }
+    if (prefix + seq > window) {
+        auto lower = Tensor::empty(runtime, sliding->shape(), config.dtype);
+        const auto diagonal = static_cast<int64_t>(prefix) - static_cast<int64_t>(window);
+        submit<Fill>(runtime, Fill::DefaultConfig(device), lower, negative_inf, lower);
+        submit<Tril>(runtime, Tril::DefaultConfig(device), lower, diagonal, lower);
+        submit<Add>(runtime, Add::DefaultConfig(device), sliding, lower, sliding);
+    }
+    return {full, sliding};
+}
 
 std::shared_ptr<layers::RoPE> create_rope(Runtime &runtime, const TextConfig &config,
                                           const AttentionConfig &attention) {
@@ -82,7 +112,7 @@ Attention::Attention(Runtime &runtime, const TextConfig &config, const Attention
 }
 
 Tensor Attention::forward(Runtime &runtime, Tensor input, const Tensor &positions,
-                          const Tensor &cache, size_t past, const Tensor &image_mask) const {
+                          const Tensor &cache, size_t past, const AttentionMasks &masks) const {
     const auto seq = input->size(1);
     const auto dim = config_.head_dim;
     const auto kv_heads = config_.kv_heads;
@@ -107,17 +137,16 @@ Tensor Attention::forward(Runtime &runtime, Tensor input, const Tensor &position
     store(k, keys);
     store(v, values);
 
-    const auto start = config_.window && past >= config_.window ? past - config_.window + 1 : 0;
+    const auto start = past - visible_past(past, config_.window);
     const auto visible = past + seq - start;
     keys = keys->narrow({{1, start, visible}});
     values = values->narrow({{1, start, visible}});
     auto queries = q->permute({1, 0, 2})->contiguous(runtime)->view({kv_heads, heads_ / kv_heads * seq, dim});
     auto scores = matrix_product(runtime, queries, keys->permute({0, 2, 1}));
     auto probabilities = scores->view({heads_, seq, visible});
-    if (image_mask && config_.window) {
-        submit<Add>(runtime, Add::DefaultConfig(device), probabilities, image_mask, probabilities);
-    } else {
-        mask_scores(runtime, probabilities, config_.window);
+    const auto &mask = config_.window ? masks.sliding : masks.full;
+    if (mask) {
+        submit<Add>(runtime, Add::DefaultConfig(device), probabilities, mask, probabilities);
     }
     submit<Softmax>(runtime, Softmax::DefaultConfig(device), probabilities,
                     int64_t{-1}, std::optional<infini::ops::DataType>{}, probabilities);

@@ -25,3 +25,13 @@ def test_remap_text_and_media_weights():
 def test_unexpected_checkpoint_key_is_rejected(key):
     with pytest.raises(ValueError, match="Unexpected Gemma4 Unified checkpoint key"):
         _remap_gemma4_unified({key: object()})
+
+
+def test_duplicate_vision_projection_is_rejected():
+    with pytest.raises(ValueError, match="Duplicate Gemma4 Unified"):
+        _remap_gemma4_unified(
+            {
+                "model.embed_vision.embedding_projection.weight": object(),
+                "model.vision_embedder.embedding_projection.weight": object(),
+            }
+        )

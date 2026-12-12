@@ -7,6 +7,16 @@
 
 namespace infinilm::models::gemma4_unified {
 
+// Construct once per forward. Single-token decode needs no additive mask.
+struct AttentionMasks {
+    runtime::Tensor full;
+    runtime::Tensor sliding;
+};
+
+AttentionMasks make_attention_masks(runtime::Runtime &runtime, const TextConfig &config,
+                                    size_t seq, size_t past,
+                                    const std::optional<std::vector<size_t>> &image_spans);
+
 class Attention final : public weights::ModelWeights {
 public:
     Attention(runtime::Runtime &runtime, const TextConfig &config,
@@ -14,7 +24,7 @@ public:
 
     runtime::Tensor forward(runtime::Runtime &runtime, runtime::Tensor input,
                             const runtime::Tensor &positions, const runtime::Tensor &cache,
-                            size_t past, const runtime::Tensor &image_mask) const;
+                            size_t past, const AttentionMasks &masks) const;
 
 private:
     using Linear = layers::linear::ReplicatedLinear;

@@ -1,5 +1,6 @@
 #include "gemma4_unified_config.hpp"
 #include <cmath>
+#include <limits>
 #include <stdexcept>
 
 namespace infinilm::models::gemma4_unified {
@@ -14,6 +15,19 @@ size_t positive_size(const nlohmann::json &object, const char *key) {
 }
 
 } // namespace
+
+VisionConfig::VisionConfig(const nlohmann::json &vision)
+    : embed_dim(positive_size(vision, "mm_embed_dim")),
+      table_size(positive_size(vision, "mm_posemb_size")),
+      epsilon(vision.at("rms_norm_eps").get<float>()) {
+    const auto patch = positive_size(vision, "model_patch_size");
+    if (patch > std::numeric_limits<size_t>::max() / 3 / patch
+        || positive_size(vision, "output_proj_dims") != embed_dim
+        || !std::isfinite(epsilon) || epsilon <= 0) {
+        throw std::invalid_argument("Invalid Gemma4 Unified image projection geometry");
+    }
+    patch_dim = patch * patch * 3;
+}
 
 AudioConfig::AudioConfig(const nlohmann::json &audio)
     : frame_size(positive_size(audio, "audio_samples_per_token")),
@@ -41,6 +55,9 @@ TextConfig::TextConfig(const config::ModelConfig &model) {
         || text.value("hidden_activation", std::string{}) != "gelu_pytorch_tanh") {
         throw std::invalid_argument("Unsupported Gemma4 Unified text architecture");
     }
+    if (const auto vision_config = root.find("vision_config"); vision_config != root.end() && !vision_config->is_null()) {
+        vision.emplace(*vision_config);
+    }
     if (const auto audio_config = root.find("audio_config"); audio_config != root.end() && !audio_config->is_null()) {
         audio.emplace(*audio_config);
     }
@@ -51,7 +68,8 @@ TextConfig::TextConfig(const config::ModelConfig &model) {
     heads = positive_size(text, "num_attention_heads");
     max_positions = positive_size(text, "max_position_embeddings");
     const auto layer_count = positive_size(text, "num_hidden_layers");
-    const auto window = positive_size(text, "sliding_window");
+    sliding_window = positive_size(text, "sliding_window");
+    bidirectional_vision = text.value("use_bidirectional_attention", std::string{}) == "vision";
     epsilon = text.at("rms_norm_eps").get<float>();
     logit_softcap = text.at("final_logit_softcapping").get<float>();
     dtype = model.get_dtype();
@@ -84,7 +102,7 @@ TextConfig::TextConfig(const config::ModelConfig &model) {
             || (rope_type != "proportional" && (rope_type != "default" || fraction != 1 || factor != 1))) {
             throw std::invalid_argument("Invalid Gemma4 Unified attention geometry");
         }
-        attention.push_back({dim, kv, sliding ? window : 0,
+        attention.push_back({dim, kv, sliding ? sliding_window : 0,
                              static_cast<size_t>(fraction * (dim / 2)), theta,
                              1.0 / factor, shared_projection});
     }
