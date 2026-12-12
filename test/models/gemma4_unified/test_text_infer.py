@@ -5,28 +5,9 @@ import os
 from pathlib import Path
 
 import pytest
-from infinilm import LLM, SamplingParams
+from infinilm import SamplingParams
 from infinilm import _core as core
 from infinilm.infer_engine import GenerationConfig
-
-
-@pytest.fixture(scope="module")
-def engine():
-    model = os.environ.get("GEMMA4_UNIFIED_MODEL")
-    if not model:
-        pytest.skip("Set GEMMA4_UNIFIED_MODEL for MetaX")
-    llm = LLM(
-        model_path=model,
-        device="metax",
-        cache_type="static",
-        max_batch_size=1,
-        max_cache_len=2048,
-        enable_prefix_caching=False,
-    )
-    try:
-        yield llm
-    finally:
-        llm.close()
 
 
 def test_fixed_greedy_prompts(engine):

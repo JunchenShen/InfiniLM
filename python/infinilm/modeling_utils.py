@@ -329,7 +329,7 @@ def load_model_state_dict_by_file(
                 _remap_qwen3_5,
                 _remap_qwen3_5_moe,
                 _remap_kimi_k3,
-                _remap_gemma4_unified_text,
+                _remap_gemma4_unified,
             )
             or (
                 remapper is _remap_baichuan
@@ -530,7 +530,7 @@ def load_model_state_dict_by_file(
                 for key, tensor in model_param.items()
                 if key in model_key_set
             }
-        if remapper is _remap_gemma4_unified_text:
+        if remapper is _remap_gemma4_unified:
             unexpected = model_param.keys() - model_key_set
             duplicates = model_param.keys() & set(already_loaded_keys)
             if unexpected or duplicates:
@@ -1337,35 +1337,33 @@ def _remap_kimi_k3(state_dict, config):
     return state_dict
 
 
-def _remap_gemma4_unified_text(state_dict, config=None):
+def _remap_gemma4_unified(state_dict, config=None):
     # The text checkpoint ties its head to embed_tokens. The engine uses
     # that same weight for projection without publishing a second binding.
-    prefix = "model.language_model."
-    media = {
-        "model.embed_audio.embedding_projection.weight",
-        "model.embed_vision.embedding_projection.weight",
-        "model.vision_embedder.patch_dense.bias",
-        "model.vision_embedder.patch_dense.weight",
-        "model.vision_embedder.patch_ln1.bias",
-        "model.vision_embedder.patch_ln1.weight",
-        "model.vision_embedder.patch_ln2.bias",
-        "model.vision_embedder.patch_ln2.weight",
-        "model.vision_embedder.pos_embedding",
-        "model.vision_embedder.pos_norm.bias",
-        "model.vision_embedder.pos_norm.weight",
-    }
+    text_prefix = "model.language_model."
+    image_prefix = "model.vision_embedder."
+    image_output = "model.embed_vision.embedding_projection.weight"
+    audio_weight = "model.embed_audio.embedding_projection.weight"
     remapped = {}
     for key, tensor in state_dict.items():
-        if key in media:
+        if key == audio_weight:
             continue
-        if not key.startswith(prefix):
+        if key.startswith(text_prefix):
+            target = "model." + key[len(text_prefix) :]
+        elif key == image_output:
+            target = image_prefix + "embedding_projection.weight"
+        elif key.startswith(image_prefix):
+            target = key
+        else:
             raise ValueError(f"Unexpected Gemma4 Unified checkpoint key: {key}")
-        remapped["model." + key[len(prefix) :]] = tensor
+        if target in remapped:
+            raise ValueError(f"Duplicate Gemma4 Unified checkpoint binding: {target}")
+        remapped[target] = tensor
     return remapped
 
 
 _WEIGHT_REMAPPER = {
-    "gemma4_unified": _remap_gemma4_unified_text,
+    "gemma4_unified": _remap_gemma4_unified,
     "glm4": _remap_glm4,
     "chatglm": _remap_chatglm,
     "baichuan": _remap_baichuan,

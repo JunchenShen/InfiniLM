@@ -82,7 +82,7 @@ Attention::Attention(Runtime &runtime, const TextConfig &config, const Attention
 }
 
 Tensor Attention::forward(Runtime &runtime, Tensor input, const Tensor &positions,
-                          const Tensor &cache, size_t past) const {
+                          const Tensor &cache, size_t past, const Tensor &image_mask) const {
     const auto seq = input->size(1);
     const auto dim = config_.head_dim;
     const auto kv_heads = config_.kv_heads;
@@ -114,7 +114,11 @@ Tensor Attention::forward(Runtime &runtime, Tensor input, const Tensor &position
     auto queries = q->permute({1, 0, 2})->contiguous(runtime)->view({kv_heads, heads_ / kv_heads * seq, dim});
     auto scores = matrix_product(runtime, queries, keys->permute({0, 2, 1}));
     auto probabilities = scores->view({heads_, seq, visible});
-    mask_scores(runtime, probabilities, config_.window);
+    if (image_mask && config_.window) {
+        submit<Add>(runtime, Add::DefaultConfig(device), probabilities, image_mask, probabilities);
+    } else {
+        mask_scores(runtime, probabilities, config_.window);
+    }
     submit<Softmax>(runtime, Softmax::DefaultConfig(device), probabilities,
                     int64_t{-1}, std::optional<infini::ops::DataType>{}, probabilities);
     auto attended = matrix_product(runtime, scores, values);

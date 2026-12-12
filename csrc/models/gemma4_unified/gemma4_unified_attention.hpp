@@ -14,7 +14,7 @@ public:
 
     runtime::Tensor forward(runtime::Runtime &runtime, runtime::Tensor input,
                             const runtime::Tensor &positions, const runtime::Tensor &cache,
-                            size_t past) const;
+                            size_t past, const runtime::Tensor &image_mask) const;
 
 private:
     using Linear = layers::linear::ReplicatedLinear;

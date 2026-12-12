@@ -99,6 +99,8 @@ public:
 
         std::optional<nsa::Snapshot> nsa_owner_snapshot;
 
+        std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
+
         infinilm::InfinilmModel::Input to_model_input(
             infinilm::runtime::Device device,
             ForwardContext &forward_context,

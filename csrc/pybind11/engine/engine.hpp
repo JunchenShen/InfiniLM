@@ -198,6 +198,7 @@ inline void bind_infer_engine(py::module &m) {
                          std::optional<std::vector<size_t>> visual_token_ranges,
                          std::optional<infinilm::runtime::Tensor> target_hidden_states,
                          bool sample_all_positions,
+                         std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids,
                          py::kwargs kwargs) {
                 InferEngine::Input input{
                     std::move(input_ids),
@@ -219,6 +220,8 @@ inline void bind_infer_engine(py::module &m) {
                     std::move(target_hidden_states),
                     sample_all_positions,
                 };
+
+                input.image_position_ids = std::move(image_position_ids);
 
                 // Explicit defaults
                 input.temperature = 1.0f;
@@ -284,7 +287,8 @@ inline void bind_infer_engine(py::module &m) {
             py::arg("image_req_ids") = std::nullopt,
             py::arg("visual_token_ranges") = std::nullopt,
             py::arg("target_hidden_states") = std::nullopt,
-            py::arg("sample_all_positions") = false)
+            py::arg("sample_all_positions") = false,
+            py::arg("image_position_ids") = std::nullopt)
         .def_readwrite("input_ids", &InferEngine::Input::input_ids)
         .def_readwrite("position_ids", &InferEngine::Input::position_ids)
         .def_readwrite("past_sequence_lengths", &InferEngine::Input::past_sequence_lengths)

@@ -4,6 +4,7 @@
 #include "../../layers/linear/dense.hpp"
 #include "../models_registry.hpp"
 #include "gemma4_unified_attention.hpp"
+#include "gemma4_unified_image_projection.hpp"
 #include <algorithm>
 #include <base/tanh.h>
 #include <cmath>
@@ -69,8 +70,8 @@ public:
         layer_scalar_ = bind_weight("layer_scalar", weights::Weight(runtime, {1}, config.dtype));
     }
 
-    Tensor forward(Runtime &runtime, const Tensor &input, const Tensor &positions, const Tensor &cache, size_t past) const {
-        auto x = attention_->forward(runtime, input_norm_->forward(runtime, input), positions, cache, past);
+    Tensor forward(Runtime &runtime, const Tensor &input, const Tensor &positions, const Tensor &cache, size_t past, const Tensor &image_mask) const {
+        auto x = attention_->forward(runtime, input_norm_->forward(runtime, input), positions, cache, past, image_mask);
         x = binary<Add>(runtime, input, attention_norm_->forward(runtime, x));
         auto y = mlp_->forward(runtime, mlp_input_norm_->forward(runtime, x));
         y = binary<Add>(runtime, x, mlp_output_norm_->forward(runtime, y));
@@ -95,6 +96,15 @@ public:
             throw std::invalid_argument("Gemma4 Unified text currently requires single-device static attention");
         }
         model_config_ = std::move(model);
+        const auto &root = model_config_->get_config_json();
+        const auto vision = root.find("vision_config");
+        if (vision != root.end() && !vision->is_null()) {
+            image_projection_ = bind_child("model.vision_embedder",
+                                           std::make_shared<ImageProjection>(runtime, *vision, config_.hidden_size, config_.dtype));
+            if (root.at("text_config").value("use_bidirectional_attention", std::string{}) == "vision") {
+                vision_window_ = root.at("text_config").at("sliding_window").get<size_t>();
+            }
+        }
         embedding_ = bind_child("model.embed_tokens", std::make_shared<layers::Embedding>(runtime, config_.vocab_size, config_.hidden_size, std::nullopt, config_.dtype));
         norm_ = bind_child("model.norm", std::make_shared<layers::RMSNorm>(runtime, config_.hidden_size, config_.epsilon, config_.dtype));
         std::shared_ptr<layers::RoPE> sliding_rope, full_rope;
@@ -136,10 +146,10 @@ public:
     Output forward(const Input &input, global_state::ForwardContext &context) const override {
         auto &runtime = context.require_runtime();
         const auto &meta = context.attn_metadata;
-        if (!input.input_ids || !input.position_ids || input.pixel_values || input.target_hidden_states
+        if (!input.input_ids || !input.position_ids || input.target_hidden_states
             || runtime.isGraphRecording() || context.kv_cache_vec.size() != layers_.size()
             || !meta.first_past_sequence_length || !meta.first_total_sequence_length) {
-            throw std::invalid_argument("Gemma4 Unified requires eager text input and static cache metadata");
+            throw std::invalid_argument("Gemma4 Unified requires eager input and static cache metadata");
         }
         const auto &ids = *input.input_ids;
         const auto &positions = *input.position_ids;
@@ -153,8 +163,38 @@ public:
             throw std::invalid_argument("Gemma4 Unified received invalid cache lengths");
         }
         auto x = binary<Mul>(runtime, embedding_->forward(runtime, ids), embedding_scale_);
+        Tensor image_mask;
+        if (input.pixel_values || input.image_position_ids || input.visual_token_ranges) {
+            if (!image_projection_ || past != 0 || !input.pixel_values
+                || !input.image_position_ids || !input.visual_token_ranges) {
+                throw std::invalid_argument("Gemma4 Unified images require complete prefill, patches, positions and spans");
+            }
+            const auto &images = *input.pixel_values;
+            const auto &coordinates = *input.image_position_ids;
+            const auto &spans = *input.visual_token_ranges;
+            if (images.empty() || images.size() != coordinates.size() || spans.size() != 2 * images.size()) {
+                throw std::invalid_argument("Gemma4 Unified image metadata count mismatch");
+            }
+            size_t previous_end = 0;
+            for (size_t i = 0; i < images.size(); ++i) {
+                const auto start = spans[2 * i];
+                const auto end = spans[2 * i + 1];
+                if (start < previous_end || end <= start || end > seq
+                    || !images[i] || !coordinates[i] || images[i]->ndim() != 2
+                    || images[i]->size(0) != end - start) {
+                    throw std::invalid_argument("Gemma4 Unified invalid image token span");
+                }
+                auto projected = image_projection_->forward(runtime, images[i], coordinates[i]);
+                auto destination = x->narrow({{1, start, end - start}})->squeeze(0);
+                submit<Copy>(runtime, Copy::DefaultConfig(runtime.device().type()), projected, false, destination);
+                previous_end = end;
+            }
+            if (vision_window_) {
+                image_mask = make_image_attention_mask(runtime, seq, vision_window_, config_.dtype, spans);
+            }
+        }
         for (size_t i = 0; i < layers_.size(); ++i) {
-            x = layers_[i]->forward(runtime, x, positions, context.kv_cache_vec[i], past);
+            x = layers_[i]->forward(runtime, x, positions, context.kv_cache_vec[i], past, image_mask);
         }
         x = norm_->forward(runtime, x);
         auto head_input = input.sample_all_positions ? x : x->narrow({{1, seq - 1, 1}});
@@ -173,6 +213,8 @@ private:
     std::shared_ptr<layers::RMSNorm> norm_;
     std::vector<std::shared_ptr<DecoderLayer>> layers_;
     Tensor embedding_scale_;
+    std::shared_ptr<ImageProjection> image_projection_;
+    size_t vision_window_{0};
 };
 
 INFINILM_REGISTER_EXPLICIT_CAUSAL_LM_MODEL(gemma4_unified, UnifiedTextModel, create_model_config);

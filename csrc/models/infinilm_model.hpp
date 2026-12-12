@@ -67,6 +67,8 @@ public:
         /// Preserve logits for every packed position for speculative/MTP callers.
         bool sample_all_positions{false};
         size_t logical_kv_upper_bound{0};
+        /// Per-image patch coordinates [patches, 2] in (x, y) order.
+        std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
     };
 
     struct Output {

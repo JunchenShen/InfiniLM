@@ -1,24 +1,26 @@
 import pytest
-from infinilm.modeling_utils import _remap_gemma4_unified_text
+from infinilm.modeling_utils import _remap_gemma4_unified
 
 
-def test_remap_text_prefix_and_skip_known_media_keys():
+def test_remap_text_and_vision_weights():
     embeddings = object()
     projection = object()
     state = {
         "model.language_model.embed_tokens.weight": embeddings,
         "model.language_model.layers.5.self_attn.k_proj.weight": projection,
+        "model.embed_vision.embedding_projection.weight": projection,
+        "model.vision_embedder.pos_embedding": embeddings,
         "model.embed_audio.embedding_projection.weight": object(),
     }
-    assert _remap_gemma4_unified_text(state) == {
+    assert _remap_gemma4_unified(state) == {
         "model.embed_tokens.weight": embeddings,
         "model.layers.5.self_attn.k_proj.weight": projection,
+        "model.vision_embedder.embedding_projection.weight": projection,
+        "model.vision_embedder.pos_embedding": embeddings,
     }
 
 
-@pytest.mark.parametrize(
-    "key", ["unrelated.weight", "model.vision_embedder.unexpected"]
-)
+@pytest.mark.parametrize("key", ["unrelated.weight", "model.other.unexpected"])
 def test_unexpected_checkpoint_key_is_rejected(key):
     with pytest.raises(ValueError, match="Unexpected Gemma4 Unified checkpoint key"):
-        _remap_gemma4_unified_text({key: object()})
+        _remap_gemma4_unified({key: object()})
