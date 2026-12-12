@@ -15,6 +15,7 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
         )
         self.tokenizer = self.processor.tokenizer
         self.image_token_id = self.processor.image_token_id
+        self.audio_token_id = self.processor.audio_token_id
         config = json.loads((Path(model_dir_path) / "config.json").read_text())
         self.pixel_dtype = getattr(torch, config.get("dtype") or config["torch_dtype"])
         self.position_limit = config["vision_config"]["mm_posemb_size"]
@@ -22,12 +23,19 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
     def apply_chat_template(
         self, conversation, add_generation_prompt=False, tokenize=True, **kwargs
     ):
+        media_types = {
+            "image_url": "image",
+            "audio_url": "audio",
+            "input_audio": "audio",
+        }
         messages = []
         for message in conversation:
             content = message["content"]
             if isinstance(content, list):
                 content = [
-                    {"type": "image"} if item.get("type") == "image_url" else item
+                    {"type": media_types[item["type"]]}
+                    if item.get("type") in media_types
+                    else item
                     for item in content
                 ]
             messages.append({**message, "content": content})
@@ -47,24 +55,48 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
         return_tensors=None,
         **kwargs,
     ):
-        if videos or audios:
-            raise NotImplementedError(
-                "Gemma4 Unified currently accepts text and images"
-            )
-        if not images:
+        if videos:
+            raise NotImplementedError("Gemma4 Unified video input is unsupported")
+        if not images and not audios:
             return super().__call__(prompt, return_tensors=return_tensors, **kwargs)
+
+        audio_inputs = {}
+        if audios:
+            from transformers.audio_utils import load_audio
+
+            extractor = self.processor.feature_extractor
+            if self.audio_token_id is None or extractor is None:
+                raise ValueError(
+                    "This Gemma4 Unified configuration does not support audio"
+                )
+            rate = extractor.sampling_rate
+            if kwargs.get("sampling_rate", rate) != rate and any(
+                not isinstance(source, str) for source in audios
+            ):
+                raise ValueError(f"Predecoded audio must be sampled at {rate} Hz")
+            waveforms = [
+                load_audio(source, sampling_rate=rate, timeout=30, backend="soundfile")
+                for source in audios
+            ]
+            if any(waveform.ndim != 1 or not waveform.size for waveform in waveforms):
+                raise ValueError("Audio input requires non-empty mono waveforms")
+            audio_inputs = {"audio": waveforms, "sampling_rate": rate}
         return self.processor(
             text=prompt,
-            images=images,
+            images=images or None,
             add_special_tokens=False,
             return_tensors=return_tensors or "pt",
-            **kwargs,
+            **(kwargs | audio_inputs),
         )
 
     def _image_spans(self, ids):
+        return self._token_spans(ids, self.image_token_id)
+
+    @staticmethod
+    def _token_spans(ids, token_id):
         spans = []
         for index, token in enumerate(ids):
-            if token == self.image_token_id:
+            if token == token_id:
                 if spans and spans[-1][1] == index:
                     start, _ = spans[-1]
                     spans[-1] = (start, index + 1)
@@ -75,14 +107,22 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
     def get_mm_token_index_list(
         self, prompt_token_ids, image_ids=None, video_ids=None, audio_ids=None, **kwargs
     ):
-        spans = self._image_spans(prompt_token_ids)
-        image_ids = image_ids or []
-        if len(spans) != len(image_ids):
-            raise ValueError("Gemma4 Unified image count disagrees with token spans")
-        return [
-            {"start_index": start, "identifier": image_id}
-            for (start, _), image_id in zip(spans, image_ids)
-        ]
+        entries = []
+        for token, ids in (
+            (self.image_token_id, image_ids),
+            (self.audio_token_id, audio_ids),
+        ):
+            spans = self._token_spans(prompt_token_ids, token)
+            ids = ids or []
+            if len(spans) != len(ids):
+                raise ValueError(
+                    "Gemma4 Unified media count disagrees with token spans"
+                )
+            entries.extend(
+                {"start_index": start, "identifier": identifier}
+                for (start, _), identifier in zip(spans, ids)
+            )
+        return sorted(entries, key=lambda entry: entry["start_index"])
 
     def build_model_inputs(self, scheduler_output, *args, **kwargs):
         inputs = super().build_model_inputs(scheduler_output, *args, **kwargs)
@@ -91,20 +131,29 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
 
         [request] = scheduler_output.scheduled_requests
         processed = request.processed_inputs
-        if processed is None or "pixel_values" not in processed:
+        if processed is None or not (
+            "pixel_values" in processed or "input_features" in processed
+        ):
             return inputs
         if not isinstance(scheduler_output, StaticSchedulerOutput):
-            raise ValueError("Gemma4 Unified image prefill requires a static cache")
+            raise ValueError("Gemma4 Unified media prefill requires a static cache")
         if scheduler_output.prefix_hit_len or inputs["input_ids"].numel() != len(
             request.prompt_token_ids
         ):
-            raise ValueError("Gemma4 Unified images require a complete prefill")
+            raise ValueError("Gemma4 Unified media requires a complete prefill")
 
+        if "pixel_values" in processed:
+            inputs.update(self._build_image_inputs(processed, request.prompt_token_ids))
+        if "input_features" in processed:
+            inputs.update(self._build_audio_inputs(processed, request.prompt_token_ids))
+        return inputs
+
+    def _build_image_inputs(self, processed, prompt_token_ids):
         import torch
 
         from .. import _core as core
 
-        spans = self._image_spans(request.prompt_token_ids)
+        spans = self._image_spans(prompt_token_ids)
         pixels = processed["pixel_values"]
         positions = processed["image_position_ids"]
         if len(spans) != len(pixels) or len(spans) != len(positions):
@@ -112,8 +161,7 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
 
         # The patch projection is per row, so padding can be removed before
         # transfer. The official checkpoint casts pixels to the model dtype.
-        inputs["pixel_values"] = []
-        inputs["image_position_ids"] = []
+        inputs = {"pixel_values": [], "image_position_ids": []}
         for (start, end), patches, coords in zip(spans, pixels, positions):
             valid = (coords >= 0).all(dim=-1)
             if (
@@ -132,3 +180,29 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
             )
         inputs["visual_token_ranges"] = [value for span in spans for value in span]
         return inputs
+
+    def _build_audio_inputs(self, processed, prompt_token_ids):
+        import torch
+
+        from .. import _core as core
+
+        spans = self._token_spans(prompt_token_ids, self.audio_token_id)
+        features = processed["input_features"]
+        mask = processed["input_features_mask"]
+        if (
+            features.ndim != 3
+            or mask.shape != features.shape[:2]
+            or mask.dtype != torch.bool
+            or len(spans) != features.size(0)
+        ):
+            raise ValueError("Gemma4 Unified audio tensors and spans disagree")
+
+        clips = []
+        for (start, end), frames, valid in zip(spans, features, mask):
+            if int(valid.sum()) != end - start:
+                raise ValueError("Gemma4 Unified valid audio frames and spans disagree")
+            clips.append(core.from_torch(frames[valid].to(self.pixel_dtype)))
+        return {
+            "audio_features": clips,
+            "audio_token_ranges": [value for span in spans for value in span],
+        }

@@ -25,6 +25,17 @@ def _load_image(image_url):
     return Image.open(image_url).convert("RGB"), image_url
 
 
+def _resolve_audio_source(item):
+    if item["type"] == "input_audio":
+        audio = item["input_audio"]
+        source = f"data:audio/{audio['format']};base64,{audio['data']}"
+    else:
+        source = item["audio_url"]["url"]
+    if not isinstance(source, str) or not source:
+        raise ValueError("Audio input requires a file path, URL or encoded audio")
+    return source, f"audio:{hashlib.sha256(source.encode()).hexdigest()}"
+
+
 def has_multimodal_inputs(messages: Union[List[dict], dict]) -> bool:
     """Check if the input messages contain any multimodal inputs."""
     if isinstance(messages, dict):
@@ -36,7 +47,12 @@ def has_multimodal_inputs(messages: Union[List[dict], dict]) -> bool:
             return False
 
         for item in content:
-            if item.get("type") in ["image_url", "video_url", "audio_url"]:
+            if item.get("type") in (
+                "image_url",
+                "video_url",
+                "audio_url",
+                "input_audio",
+            ):
                 return True
 
     return False
@@ -75,8 +91,14 @@ def resolve_multimodal_inputs(messages: Union[List[dict], dict]):
                     video_urls.append(
                         f"predecoded_video:{len(video_urls)}:{len(video)}"
                     )
-            else:  # TODO support audio
-                raise NotImplementedError("Only image/video input is supported for now")
+            elif item.get("type") in ("audio_url", "input_audio"):
+                audio, audio_id = _resolve_audio_source(item)
+                audios.append(audio)
+                audio_urls.append(audio_id)
+            else:
+                raise NotImplementedError(
+                    f"Unsupported media input: {item.get('type')}"
+                )
 
     return {
         "images": images,

@@ -1346,13 +1346,11 @@ def _remap_gemma4_unified(state_dict, config=None):
     audio_weight = "model.embed_audio.embedding_projection.weight"
     remapped = {}
     for key, tensor in state_dict.items():
-        if key == audio_weight:
-            continue
         if key.startswith(text_prefix):
             target = "model." + key[len(text_prefix) :]
         elif key == image_output:
             target = image_prefix + "embedding_projection.weight"
-        elif key.startswith(image_prefix):
+        elif key.startswith(image_prefix) or key == audio_weight:
             target = key
         else:
             raise ValueError(f"Unexpected Gemma4 Unified checkpoint key: {key}")

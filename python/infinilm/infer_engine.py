@@ -337,6 +337,8 @@ class InferEngine(_infinilm.InferEngine):
         image_req_ids=None,
         visual_token_ranges=None,
         image_position_ids=None,
+        audio_features=None,
+        audio_token_ranges=None,
         target_hidden_states=None,
         sample_all_positions=False,
         temperature=None,
@@ -377,6 +379,7 @@ class InferEngine(_infinilm.InferEngine):
         tgt_sizes = convert_tensor_list(tgt_sizes)
         image_grid_thw = convert_tensor_list(image_grid_thw)
         image_position_ids = convert_tensor_list(image_position_ids)
+        audio_features = convert_tensor_list(audio_features)
 
         temperature = 1.0 if temperature is None else temperature
         top_k = 1 if top_k is None else top_k
@@ -400,6 +403,8 @@ class InferEngine(_infinilm.InferEngine):
             image_req_ids=image_req_ids,
             visual_token_ranges=visual_token_ranges,
             image_position_ids=image_position_ids,
+            audio_features=audio_features,
+            audio_token_ranges=audio_token_ranges,
             target_hidden_states=target_hidden_states,
             sample_all_positions=sample_all_positions,
             temperature=temperature,
@@ -430,6 +435,8 @@ class InferEngine(_infinilm.InferEngine):
         image_req_ids=None,
         visual_token_ranges=None,
         image_position_ids=None,
+        audio_features=None,
+        audio_token_ranges=None,
         target_hidden_states=None,
         temperature=None,
         top_k=None,
@@ -485,6 +492,7 @@ class InferEngine(_infinilm.InferEngine):
             tgt_sizes = convert_tensor_list(tgt_sizes)
             image_grid_thw = convert_tensor_list(image_grid_thw)
             image_position_ids = convert_tensor_list(image_position_ids)
+            audio_features = convert_tensor_list(audio_features)
 
             return infinicore.Tensor(
                 super()
@@ -507,6 +515,8 @@ class InferEngine(_infinilm.InferEngine):
                         image_req_ids=image_req_ids,
                         visual_token_ranges=visual_token_ranges,
                         image_position_ids=image_position_ids,
+                        audio_features=audio_features,
+                        audio_token_ranges=audio_token_ranges,
                         target_hidden_states=target_hidden_states,
                         temperature=temperature,
                         top_k=top_k,
@@ -539,6 +549,8 @@ class InferEngine(_infinilm.InferEngine):
         image_req_ids=None,
         visual_token_ranges=None,
         image_position_ids=None,
+        audio_features=None,
+        audio_token_ranges=None,
         target_hidden_states=None,
         sample_all_positions=True,
         temperature=None,
@@ -563,6 +575,8 @@ class InferEngine(_infinilm.InferEngine):
                     image_req_ids=image_req_ids,
                     visual_token_ranges=visual_token_ranges,
                     image_position_ids=image_position_ids,
+                    audio_features=audio_features,
+                    audio_token_ranges=audio_token_ranges,
                     target_hidden_states=target_hidden_states,
                     sample_all_positions=sample_all_positions,
                     temperature=temperature,
@@ -592,6 +606,8 @@ class InferEngine(_infinilm.InferEngine):
         image_grid_thw=None,
         image_req_ids=None,
         image_position_ids=None,
+        audio_features=None,
+        audio_token_ranges=None,
         visual_token_ranges=None,
         prompt_position_ids=None,
         position_id_delta=0,
@@ -806,6 +822,8 @@ class InferEngine(_infinilm.InferEngine):
                 image_grid_thw=image_grid_thw if iter == 0 else None,
                 image_req_ids=image_req_ids if iter == 0 else None,
                 image_position_ids=image_position_ids if iter == 0 else None,
+                audio_features=audio_features if iter == 0 else None,
+                audio_token_ranges=audio_token_ranges if iter == 0 else None,
                 visual_token_ranges=visual_token_ranges if iter == 0 else None,
                 temperature=generation_config.temperature,
                 top_k=generation_config.top_k,

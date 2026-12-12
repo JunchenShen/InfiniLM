@@ -2,7 +2,7 @@ import pytest
 from infinilm.modeling_utils import _remap_gemma4_unified
 
 
-def test_remap_text_and_vision_weights():
+def test_remap_text_and_media_weights():
     embeddings = object()
     projection = object()
     state = {
@@ -10,13 +10,14 @@ def test_remap_text_and_vision_weights():
         "model.language_model.layers.5.self_attn.k_proj.weight": projection,
         "model.embed_vision.embedding_projection.weight": projection,
         "model.vision_embedder.pos_embedding": embeddings,
-        "model.embed_audio.embedding_projection.weight": object(),
+        "model.embed_audio.embedding_projection.weight": projection,
     }
     assert _remap_gemma4_unified(state) == {
         "model.embed_tokens.weight": embeddings,
         "model.layers.5.self_attn.k_proj.weight": projection,
         "model.vision_embedder.embedding_projection.weight": projection,
         "model.vision_embedder.pos_embedding": embeddings,
+        "model.embed_audio.embedding_projection.weight": projection,
     }
 
 

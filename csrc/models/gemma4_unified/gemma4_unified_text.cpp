@@ -32,6 +32,34 @@ Tensor scalar(Runtime &runtime, runtime::DataType dtype, double value) {
     return result;
 }
 
+class AudioProjection final : public weights::ModelWeights {
+public:
+    AudioProjection(Runtime &runtime, const AudioConfig &audio, const TextConfig &text)
+        : config_(audio),
+          norm_weight_(Tensor::empty_parameter(runtime, {audio.frame_size}, text.dtype)) {
+        projection_ = bind_child("embedding_projection", std::make_shared<ReplicatedLinear>(
+                                                             runtime, audio.frame_size, text.hidden_size, false, text.dtype));
+        submit<Fill>(runtime, Fill::DefaultConfig(runtime.device().type()), norm_weight_, 1.0, norm_weight_);
+    }
+
+    Tensor forward(Runtime &runtime, Tensor frames) const {
+        if (frames->device() != runtime.device() || frames->dtype() != norm_weight_->dtype()
+            || frames->ndim() != 2 || frames->size(1) != config_.frame_size) {
+            throw std::invalid_argument("Gemma4 Unified received invalid audio frames");
+        }
+        // The official audio embedder normalizes raw frames without learned scale.
+        auto normalized = Tensor::empty(runtime, frames->shape(), frames->dtype());
+        submit<RmsNorm>(runtime, RmsNorm::DefaultConfig(runtime.device().type()), frames,
+                        norm_weight_, config_.epsilon, normalized);
+        return projection_->forward(runtime, normalized);
+    }
+
+private:
+    AudioConfig config_;
+    Tensor norm_weight_;
+    std::shared_ptr<ReplicatedLinear> projection_;
+};
+
 class FeedForward final : public weights::ModelWeights {
 public:
     FeedForward(Runtime &runtime, const TextConfig &config) {
@@ -105,6 +133,9 @@ public:
                 vision_window_ = root.at("text_config").at("sliding_window").get<size_t>();
             }
         }
+        if (config_.audio) {
+            audio_projection_ = bind_child("model.embed_audio", std::make_shared<AudioProjection>(runtime, *config_.audio, config_));
+        }
         embedding_ = bind_child("model.embed_tokens", std::make_shared<layers::Embedding>(runtime, config_.vocab_size, config_.hidden_size, std::nullopt, config_.dtype));
         norm_ = bind_child("model.norm", std::make_shared<layers::RMSNorm>(runtime, config_.hidden_size, config_.epsilon, config_.dtype));
         std::shared_ptr<layers::RoPE> sliding_rope, full_rope;
@@ -163,6 +194,10 @@ public:
             throw std::invalid_argument("Gemma4 Unified received invalid cache lengths");
         }
         auto x = binary<Mul>(runtime, embedding_->forward(runtime, ids), embedding_scale_);
+        auto merge_embeddings = [&](const Tensor &projected, size_t start, size_t end) {
+            auto destination = x->narrow({{1, start, end - start}})->squeeze(0);
+            submit<Copy>(runtime, Copy::DefaultConfig(runtime.device().type()), projected, false, destination);
+        };
         Tensor image_mask;
         if (input.pixel_values || input.image_position_ids || input.visual_token_ranges) {
             if (!image_projection_ || past != 0 || !input.pixel_values
@@ -185,12 +220,40 @@ public:
                     throw std::invalid_argument("Gemma4 Unified invalid image token span");
                 }
                 auto projected = image_projection_->forward(runtime, images[i], coordinates[i]);
-                auto destination = x->narrow({{1, start, end - start}})->squeeze(0);
-                submit<Copy>(runtime, Copy::DefaultConfig(runtime.device().type()), projected, false, destination);
+                merge_embeddings(projected, start, end);
                 previous_end = end;
             }
             if (vision_window_) {
                 image_mask = make_image_attention_mask(runtime, seq, vision_window_, config_.dtype, spans);
+            }
+        }
+        if (input.audio_features || input.audio_token_ranges) {
+            if (!audio_projection_ || past != 0 || !input.audio_features || !input.audio_token_ranges) {
+                throw std::invalid_argument("Gemma4 Unified audio requires complete prefill, frames and spans");
+            }
+            const auto &clips = *input.audio_features;
+            const auto &spans = *input.audio_token_ranges;
+            if (clips.empty() || spans.size() != 2 * clips.size()) {
+                throw std::invalid_argument("Gemma4 Unified audio metadata count mismatch");
+            }
+            size_t previous_end = 0;
+            for (size_t i = 0; i < clips.size(); ++i) {
+                const auto start = spans[2 * i];
+                const auto end = spans[2 * i + 1];
+                if (start < previous_end || end <= start || end > seq
+                    || !clips[i] || clips[i]->ndim() != 2 || clips[i]->size(0) != end - start) {
+                    throw std::invalid_argument("Gemma4 Unified invalid audio token span");
+                }
+                if (input.visual_token_ranges) {
+                    const auto &visual = *input.visual_token_ranges;
+                    for (size_t j = 0; j < visual.size(); j += 2) {
+                        if (start < visual[j + 1] && visual[j] < end) {
+                            throw std::invalid_argument("Gemma4 Unified image and audio token spans overlap");
+                        }
+                    }
+                }
+                merge_embeddings(audio_projection_->forward(runtime, clips[i]), start, end);
+                previous_end = end;
             }
         }
         for (size_t i = 0; i < layers_.size(); ++i) {
@@ -214,6 +277,7 @@ private:
     std::vector<std::shared_ptr<DecoderLayer>> layers_;
     Tensor embedding_scale_;
     std::shared_ptr<ImageProjection> image_projection_;
+    std::shared_ptr<AudioProjection> audio_projection_;
     size_t vision_window_{0};
 };
 

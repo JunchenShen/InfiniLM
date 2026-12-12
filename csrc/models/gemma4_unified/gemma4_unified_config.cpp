@@ -15,6 +15,17 @@ size_t positive_size(const nlohmann::json &object, const char *key) {
 
 } // namespace
 
+AudioConfig::AudioConfig(const nlohmann::json &audio)
+    : frame_size(positive_size(audio, "audio_samples_per_token")),
+      epsilon(audio.at("rms_norm_eps").get<float>()) {
+    if (audio.value("model_type", std::string{}) != "gemma4_unified_audio"
+        || positive_size(audio, "audio_embed_dim") != frame_size
+        || positive_size(audio, "output_proj_dims") != frame_size
+        || !std::isfinite(epsilon) || epsilon <= 0) {
+        throw std::invalid_argument("Invalid Gemma4 Unified audio projection configuration");
+    }
+}
+
 TextConfig::TextConfig(const config::ModelConfig &model) {
     const auto &root = model.get_config_json();
     const auto &text = root.at("text_config");
@@ -29,6 +40,9 @@ TextConfig::TextConfig(const config::ModelConfig &model) {
         || text.value("use_bidirectional_attention", std::string{}) == "all"
         || text.value("hidden_activation", std::string{}) != "gelu_pytorch_tanh") {
         throw std::invalid_argument("Unsupported Gemma4 Unified text architecture");
+    }
+    if (const auto audio_config = root.find("audio_config"); audio_config != root.end() && !audio_config->is_null()) {
+        audio.emplace(*audio_config);
     }
 
     hidden_size = positive_size(text, "hidden_size");

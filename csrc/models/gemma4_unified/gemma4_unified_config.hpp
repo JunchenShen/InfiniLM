@@ -1,6 +1,7 @@
 #pragma once
 
 #include "../../config/model_config.hpp"
+#include <optional>
 
 namespace infinilm::models::gemma4_unified {
 
@@ -12,6 +13,13 @@ struct AttentionConfig {
     double theta;
     double frequency_scale;
     bool shared_kv_projection;
+};
+
+struct AudioConfig {
+    explicit AudioConfig(const nlohmann::json &audio);
+
+    size_t frame_size;
+    float epsilon;
 };
 
 struct TextConfig {
@@ -26,6 +34,7 @@ struct TextConfig {
     float logit_softcap;
     runtime::DataType dtype;
     std::vector<AttentionConfig> attention;
+    std::optional<AudioConfig> audio;
 };
 
 std::shared_ptr<config::ModelConfig> create_model_config(std::shared_ptr<config::ModelConfig> model);
