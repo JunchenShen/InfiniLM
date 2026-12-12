@@ -1,0 +1,146 @@
+diff --git a/src/native/cuda/metax/ops/mul/scalar.h b/src/native/cuda/metax/ops/mul/scalar.h
+index d86a440..b943c4b 100644
+--- a/src/native/cuda/metax/ops/mul/scalar.h
++++ b/src/native/cuda/metax/ops/mul/scalar.h
+@@ -4,6 +4,7 @@
+ #include <algorithm>
+ #include <cstring>
+ #include <stdexcept>
++#include <type_traits>
+
+ #include "native/cuda/caster.cuh"
+ #include "native/cuda/metax/caster.cuh"
+@@ -24,21 +25,35 @@ struct Layout {
+   bool contiguous = false;
+ };
+
++// Round to the output dtype after multiplying by the scalar. Gemma's
++// BF16 softcap needs the FP32 reciprocal of its cap.
++template <typename T>
++using ScalarCompute = std::conditional_t<std::is_same_v<T, double>, double, float>;
++
++template <typename T>
++__device__ T Multiply(T value, ScalarCompute<T> alpha) {
++  using Cast = Caster<Device::Type::kMetax>;
++  return Cast::template Cast<T>(
++      Cast::template Cast<ScalarCompute<T>>(value) * alpha);
++}
++
+ template <typename T>
+ __global__ void MulScalarContiguousKernel(T* __restrict__ out,
+-                                          const T* __restrict__ input, T alpha,
++                                          const T* __restrict__ input,
++                                          ScalarCompute<T> alpha,
+                                           std::size_t count) {
+   const auto start =
+       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+   const auto step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
+   for (std::size_t linear = start; linear < count; linear += step) {
+-    out[linear] = MulOp<Device::Type::kMetax>{}(input[linear], alpha);
++    out[linear] = Multiply(input[linear], alpha);
+   }
+ }
+
+ template <typename T>
+ __global__ void MulScalarStridedKernel(T* __restrict__ out,
+-                                       const T* __restrict__ input, T alpha,
++                                       const T* __restrict__ input,
++                                       ScalarCompute<T> alpha,
+                                        std::size_t count, Layout layout) {
+   const auto start =
+       static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
+@@ -53,7 +68,7 @@ __global__ void MulScalarStridedKernel(T* __restrict__ out,
+       input_offset += coord * layout.input_strides[d];
+       out_offset += coord * layout.out_strides[d];
+     }
+-    out[out_offset] = MulOp<Device::Type::kMetax>{}(input[input_offset], alpha);
++    out[out_offset] = Multiply(input[input_offset], alpha);
+   }
+ }
+
+@@ -114,7 +129,8 @@ class MetaxScalarMul {
+         {static_cast<int64_t>(input.dtype())},
+         [&](auto list_tag) {
+           using T = TypeMapType<Device::Type::kMetax, ListGet<0>(list_tag)>;
+-          const auto scalar = Caster<Device::Type::kMetax>::Cast<T>(alpha_);
++          const auto scalar =
++              static_cast<metax_mul_scalar_detail::ScalarCompute<T>>(alpha_);
+           auto* d_out = reinterpret_cast<T*>(out.data());
+           const T* d_input = reinterpret_cast<const T*>(input.data());
+           constexpr unsigned kThreads = 256;
+diff --git a/src/native/cuda/metax/ops/tanh/kernel.h b/src/native/cuda/metax/ops/tanh/kernel.h
+new file mode 100644
+index 0000000..6cc841c
+--- /dev/null
++++ b/src/native/cuda/metax/ops/tanh/kernel.h
+@@ -0,0 +1,70 @@
++#ifndef INFINI_OPS_METAX_TANH_KERNEL_H_
++#define INFINI_OPS_METAX_TANH_KERNEL_H_
++
++#include <cmath>
++#include <stdexcept>
++
++#include "base/tanh.h"
++#include "dispatcher.h"
++#include "native/cuda/metax/caster.cuh"
++#include "native/cuda/metax/runtime_.h"
++
++namespace infini::ops {
++namespace metax {
++
++template <typename T>
++__global__ void TanhKernel(const T* input, T* output, size_t count) {
++  const size_t index =
++      static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  if (index < count) {
++    using Cast = Caster<Device::Type::kMetax>;
++    output[index] =
++        Cast::template Cast<T>(tanhf(Cast::template Cast<float>(input[index])));
++  }
++}
++
++}  // namespace metax
++
++template <>
++class Operator<Tanh, Device::Type::kMetax> final : public Tanh {
++ public:
++  static bool supports(const Tensor input, const Tensor out) {
++    return input.device().type() == Device::Type::kMetax &&
++           input.device() == out.device() && input.dtype() == out.dtype() &&
++           input.shape() == out.shape() && input.IsContiguous() &&
++           out.IsContiguous() &&
++           (input.dtype() == DataType::kFloat32 ||
++            input.dtype() == DataType::kBFloat16 ||
++            input.dtype() == DataType::kFloat16);
++  }
++
++  Operator(const Tensor input, Tensor out) : Tanh{input, out} {
++    if (!supports(input, out)) {
++      throw std::invalid_argument(
++          "MetaX tanh requires matching contiguous floating tensors");
++    }
++  }
++
++  void operator()(const Tensor input, Tensor out) const override {
++    const auto count = out.numel();
++    if (!count) return;
++    constexpr size_t block = 256;
++    const auto stream =
++        static_cast<Runtime<Device::Type::kMetax>::Stream>(stream_);
++    using DTypes =
++        List<DataType::kFloat32, DataType::kBFloat16, DataType::kFloat16>;
++    DispatchFunc<DTypes>(
++        {static_cast<int64_t>(out_type_)},
++        [&](auto tag) {
++          using T = TypeMapType<Device::Type::kMetax, ListGet<0>(tag)>;
++          metax::TanhKernel<<<(count + block - 1) / block, block, 0, stream>>>(
++              reinterpret_cast<const T*>(input.data()),
++              reinterpret_cast<T*>(out.data()), count);
++        },
++        "MetaX tanh");
++  }
++};
++
++}  // namespace infini::ops
++
++#endif
