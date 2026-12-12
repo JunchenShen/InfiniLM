@@ -295,8 +295,6 @@ inline void bind_infer_engine(py::module &m) {
             py::arg("image_position_ids") = std::nullopt,
             py::arg("audio_features") = std::nullopt,
             py::arg("audio_token_ranges") = std::nullopt)
-        .def_readwrite("audio_features", &InferEngine::Input::audio_features)
-        .def_readwrite("audio_token_ranges", &InferEngine::Input::audio_token_ranges)
         .def_readwrite("input_ids", &InferEngine::Input::input_ids)
         .def_readwrite("position_ids", &InferEngine::Input::position_ids)
         .def_readwrite("past_sequence_lengths", &InferEngine::Input::past_sequence_lengths)
@@ -313,6 +311,9 @@ inline void bind_infer_engine(py::module &m) {
         .def_readwrite("image_grid_thw", &InferEngine::Input::image_grid_thw)
         .def_readwrite("image_req_ids", &InferEngine::Input::image_req_ids)
         .def_readwrite("visual_token_ranges", &InferEngine::Input::visual_token_ranges)
+        .def_readwrite("image_position_ids", &InferEngine::Input::image_position_ids)
+        .def_readwrite("audio_features", &InferEngine::Input::audio_features)
+        .def_readwrite("audio_token_ranges", &InferEngine::Input::audio_token_ranges)
         .def_readwrite("target_hidden_states", &InferEngine::Input::target_hidden_states)
         .def_readwrite("sample_all_positions", &InferEngine::Input::sample_all_positions)
         .def_readwrite("temperature", &InferEngine::Input::temperature)

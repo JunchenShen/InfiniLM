@@ -89,19 +89,19 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
             **(kwargs | audio_inputs),
         )
 
-    def _image_spans(self, ids):
-        return self._token_spans(ids, self.image_token_id)
-
     @staticmethod
     def _token_spans(ids, token_id):
         spans = []
+        start = None
         for index, token in enumerate(ids):
             if token == token_id:
-                if spans and spans[-1][1] == index:
-                    start, _ = spans[-1]
-                    spans[-1] = (start, index + 1)
-                else:
-                    spans.append((index, index + 1))
+                if start is None:
+                    start = index
+            elif start is not None:
+                spans.append((start, index))
+                start = None
+        if start is not None:
+            spans.append((start, len(ids)))
         return spans
 
     def get_mm_token_index_list(
@@ -153,7 +153,7 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
 
         from .. import _core as core
 
-        spans = self._image_spans(prompt_token_ids)
+        spans = self._token_spans(prompt_token_ids, self.image_token_id)
         pixels = processed["pixel_values"]
         positions = processed["image_position_ids"]
         if len(spans) != len(pixels) or len(spans) != len(positions):
@@ -164,9 +164,10 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
         inputs = {"pixel_values": [], "image_position_ids": []}
         for (start, end), patches, coords in zip(spans, pixels, positions):
             valid = (coords >= 0).all(dim=-1)
+            positions = coords[valid]
             if (
-                int(valid.sum()) != end - start
-                or torch.any(coords[valid] >= self.position_limit)
+                len(positions) != end - start
+                or torch.any(positions >= self.position_limit)
                 or torch.any(coords[~valid] != -1)
             ):
                 raise ValueError(
@@ -176,7 +177,7 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
                 core.from_torch(patches[valid].to(self.pixel_dtype))
             )
             inputs["image_position_ids"].append(
-                core.from_torch(coords[valid].to(torch.int64))
+                core.from_torch(positions.to(torch.int64))
             )
         inputs["visual_token_ranges"] = [value for span in spans for value in span]
         return inputs
@@ -199,9 +200,10 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
 
         clips = []
         for (start, end), frames, valid in zip(spans, features, mask):
-            if int(valid.sum()) != end - start:
+            frames = frames[valid]
+            if len(frames) != end - start:
                 raise ValueError("Gemma4 Unified valid audio frames and spans disagree")
-            clips.append(core.from_torch(frames[valid].to(self.pixel_dtype)))
+            clips.append(core.from_torch(frames.to(self.pixel_dtype)))
         return {
             "audio_features": clips,
             "audio_token_ranges": [value for span in spans for value in span],

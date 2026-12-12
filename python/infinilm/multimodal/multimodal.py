@@ -44,7 +44,7 @@ def has_multimodal_inputs(messages: Union[List[dict], dict]) -> bool:
     for msg in messages:
         content = msg.get("content", [])
         if not isinstance(content, list):
-            return False
+            continue
 
         for item in content:
             if item.get("type") in (
