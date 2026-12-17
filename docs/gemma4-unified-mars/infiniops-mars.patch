@@ -1,0 +1,438 @@
+diff --git a/src/native/cuda/mars/ops/argmax/kernel.h b/src/native/cuda/mars/ops/argmax/kernel.h
+new file mode 100644
+index 0000000..0015dd4
+--- /dev/null
++++ b/src/native/cuda/mars/ops/argmax/kernel.h
+@@ -0,0 +1,21 @@
++#ifndef INFINI_OPS_MARS_ARGMAX_KERNEL_H_
++#define INFINI_OPS_MARS_ARGMAX_KERNEL_H_
++
++#include <utility>
++
++#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/argmax/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<Argmax, Device::Type::kMars>
++    : public CudaArgmax<Runtime<Device::Type::kMars>> {
++ public:
++  using CudaArgmax<Runtime<Device::Type::kMars>>::CudaArgmax;
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/layer_norm/kernel.h b/src/native/cuda/mars/ops/layer_norm/kernel.h
+new file mode 100644
+index 0000000..8e6eda8
+--- /dev/null
++++ b/src/native/cuda/mars/ops/layer_norm/kernel.h
+@@ -0,0 +1,21 @@
++#ifndef INFINI_OPS_MARS_LAYER_NORM_KERNEL_H_
++#define INFINI_OPS_MARS_LAYER_NORM_KERNEL_H_
++
++#include <utility>
++
++#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/layer_norm/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<LayerNorm, Device::Type::kMars, 0>
++    : public CudaLayerNorm<Runtime<Device::Type::kMars>> {
++ public:
++  using CudaLayerNorm<Runtime<Device::Type::kMars>>::CudaLayerNorm;
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/linear/kernel.h b/src/native/cuda/mars/ops/linear/kernel.h
+new file mode 100644
+index 0000000..68fffc0
+--- /dev/null
++++ b/src/native/cuda/mars/ops/linear/kernel.h
+@@ -0,0 +1,19 @@
++#ifndef INFINI_OPS_MARS_LINEAR_KERNEL_H_
++#define INFINI_OPS_MARS_LINEAR_KERNEL_H_
++
++#include "native/cuda/mars/ops/add/kernel.h"
++#include "native/cuda/mars/ops/gemm/hcblas.h"
++#include "native/cuda/ops/linear/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<Linear, Device::Type::kMars>
++    : public CudaLinear<Device::Type::kMars> {
++ public:
++  using CudaLinear<Device::Type::kMars>::CudaLinear;
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/matmul/kernel.h b/src/native/cuda/mars/ops/matmul/kernel.h
+new file mode 100644
+index 0000000..5f8f1a5
+--- /dev/null
++++ b/src/native/cuda/mars/ops/matmul/kernel.h
+@@ -0,0 +1,21 @@
++#ifndef INFINI_OPS_MARS_MATMUL_KERNEL_H_
++#define INFINI_OPS_MARS_MATMUL_KERNEL_H_
++
++#include <utility>
++
++#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/matmul/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<Matmul, Device::Type::kMars>
++    : public CudaMatmul<Runtime<Device::Type::kMars>> {
++ public:
++  using CudaMatmul<Runtime<Device::Type::kMars>>::CudaMatmul;
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/mul/kernel.h b/src/native/cuda/mars/ops/mul/kernel.h
+index d4d2520..5719fba 100644
+--- a/src/native/cuda/mars/ops/mul/kernel.h
++++ b/src/native/cuda/mars/ops/mul/kernel.h
+@@ -1,19 +1,24 @@
+ #ifndef INFINI_OPS_MARS_MUL_KERNEL_H_
+ #define INFINI_OPS_MARS_MUL_KERNEL_H_
+
+-#include <utility>
+-
+-#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/ops/mul/scalar.h"
+ #include "native/cuda/mars/runtime_.h"
+-#include "native/cuda/ops/mul/kernel.h"
++#include "native/cuda/ops/mul/scalar_provider.h"
+
+ namespace infini::ops {
+
++// The DeepSeek-V2 MoE router scale (routed_scaling_factor) needs the
++// scalar `Mul(tensor, double, tensor)` overload; the wrapper wires
++// Mars's header-only scalar kernel into the shared CUDA provider
++// skeleton (see scalar_provider.h). The tensor x tensor overload
++// comes from `CudaMul` unchanged.
+ template <>
+ class Operator<Mul, Device::Type::kMars>
+-    : public CudaMul<Runtime<Device::Type::kMars>> {
++    : public CudaScalarMulProvider<Runtime<Device::Type::kMars>,
++                                   MarsScalarMul> {
+  public:
+-  using CudaMul<Runtime<Device::Type::kMars>>::CudaMul;
++  using CudaScalarMulProvider<Runtime<Device::Type::kMars>,
++                              MarsScalarMul>::CudaScalarMulProvider;
+ };
+
+ }  // namespace infini::ops
+diff --git a/src/native/cuda/mars/ops/mul/scalar.h b/src/native/cuda/mars/ops/mul/scalar.h
+new file mode 100644
+index 0000000..50ffade
+--- /dev/null
++++ b/src/native/cuda/mars/ops/mul/scalar.h
+@@ -0,0 +1,163 @@
++#ifndef INFINI_OPS_MARS_MUL_SCALAR_H_
++#define INFINI_OPS_MARS_MUL_SCALAR_H_
++
++#include <algorithm>
++#include <cstring>
++#include <stdexcept>
++#include <type_traits>
++
++#include "native/cuda/caster.cuh"
++#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/mul/kernel.cuh"
++
++namespace infini::ops::mars_mul_scalar_detail {
++
++// Shape/strides ride in a fixed-size struct passed by value at launch,
++// matching the NVIDIA scalar Mul and the Mars Matmul-style layouts
++// (per_tensor_i8 uses the same pattern): no device metadata buffer, no
++// packing/unpacking around the launch.
++struct Layout {
++  std::int64_t ndim = 0;
++  std::int64_t shape[16]{};
++  std::int64_t input_strides[16]{};
++  std::int64_t out_strides[16]{};
++  bool contiguous = false;
++};
++
++// Round to the output dtype after multiplying by the scalar. Gemma's
++// BF16 softcap needs the FP32 reciprocal of its cap.
++template <typename T>
++using ScalarCompute =
++    std::conditional_t<std::is_same_v<T, double>, double, float>;
++
++template <typename T>
++__device__ T Multiply(T value, ScalarCompute<T> alpha) {
++  using Cast = Caster<Device::Type::kMars>;
++  return Cast::template Cast<T>(Cast::template Cast<ScalarCompute<T>>(value) *
++                                alpha);
++}
++
++template <typename T>
++__global__ void MulScalarContiguousKernel(T* __restrict__ out,
++                                          const T* __restrict__ input,
++                                          ScalarCompute<T> alpha,
++                                          std::size_t count) {
++  const auto start =
++      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  const auto step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
++  for (std::size_t linear = start; linear < count; linear += step) {
++    out[linear] = Multiply(input[linear], alpha);
++  }
++}
++
++template <typename T>
++__global__ void MulScalarStridedKernel(T* __restrict__ out,
++                                       const T* __restrict__ input,
++                                       ScalarCompute<T> alpha,
++                                       std::size_t count, Layout layout) {
++  const auto start =
++      static_cast<std::size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  const auto step = static_cast<std::size_t>(gridDim.x) * blockDim.x;
++  for (std::size_t linear = start; linear < count; linear += step) {
++    std::size_t remaining = linear;
++    std::int64_t input_offset = 0, out_offset = 0;
++    for (std::int64_t d = layout.ndim; d-- > 0;) {
++      const auto coord = static_cast<std::int64_t>(
++          remaining % static_cast<std::size_t>(layout.shape[d]));
++      remaining /= static_cast<std::size_t>(layout.shape[d]);
++      input_offset += coord * layout.input_strides[d];
++      out_offset += coord * layout.out_strides[d];
++    }
++    out[out_offset] = Multiply(input[input_offset], alpha);
++  }
++}
++
++}  // namespace infini::ops::mars_mul_scalar_detail
++
++namespace infini::ops {
++
++// Scalar-multiplier provider for Mars: `Mul(tensor, double, tensor)`.
++// The shared `CudaMul` only implements the tensor x tensor ctor; the
++// scalar ctor there is protected and its `operator()` rejects scalar
++// mode, so dispatch of the scalar overload finds no Mars provider.
++// The DeepSeek-V2 MoE router scale (routed_scaling_factor) needs it.
++class MarsScalarMul {
++ public:
++  static bool supports(const Tensor input, const double, Tensor out) {
++    if (input.device().type() != Device::Type::kMars ||
++        input.device() != out.device() || input.dtype() != out.dtype())
++      return false;
++    switch (input.dtype()) {
++      case DataType::kFloat16:
++      case DataType::kBFloat16:
++      case DataType::kFloat32:
++      case DataType::kFloat64:
++        break;
++      default:
++        return false;
++    }
++    const auto ndim = input.ndim();
++    // The by-value Layout carries up to 16 dims (same bound as NVIDIA).
++    if (ndim > 16 || out.shape() != input.shape() ||
++        out.strides().size() != ndim || input.strides().size() != ndim)
++      return false;
++    // The strided kernel indexes linearly over the output; require a
++    // contiguous output so the linear index maps directly.
++    return out.IsContiguous();
++  }
++
++  MarsScalarMul(const Tensor input, const double alpha, Tensor out)
++      : input_meta_(input), out_meta_(out), alpha_(alpha) {
++    count_ = out.numel();
++    layout_.ndim = static_cast<std::int64_t>(input.ndim());
++    layout_.contiguous = input.IsContiguous() && out.IsContiguous();
++    for (std::size_t d = 0; d < input.ndim(); ++d) {
++      layout_.shape[d] = static_cast<std::int64_t>(input.shape()[d]);
++      layout_.input_strides[d] = static_cast<std::int64_t>(input.strides()[d]);
++      layout_.out_strides[d] = static_cast<std::int64_t>(out.strides()[d]);
++    }
++  }
++
++  void Run(const Tensor input, const double alpha, Tensor out,
++           typename Runtime<Device::Type::kMars>::Stream stream) const {
++    if (!std::equal_to<Tensor>{}(input, input_meta_) ||
++        !std::equal_to<Tensor>{}(out, out_meta_) || alpha != alpha_)
++      throw std::invalid_argument(
++          "Mars scalar Mul metadata or alpha changed after Make");
++    if (!count_) return;
++    DispatchFunc<AllFloatTypes>(
++        {static_cast<int64_t>(input.dtype())},
++        [&](auto list_tag) {
++          using T = TypeMapType<Device::Type::kMars, ListGet<0>(list_tag)>;
++          const auto scalar =
++              static_cast<mars_mul_scalar_detail::ScalarCompute<T>>(alpha_);
++          auto* d_out = reinterpret_cast<T*>(out.data());
++          const T* d_input = reinterpret_cast<const T*>(input.data());
++          constexpr unsigned kThreads = 256;
++          const auto blocks = static_cast<unsigned>(
++              std::min<std::size_t>((count_ - 1) / kThreads + 1, 65535));
++          if (layout_.contiguous) {
++            mars_mul_scalar_detail::MulScalarContiguousKernel<T>
++                <<<blocks, kThreads, 0, stream>>>(d_out, d_input, scalar,
++                                                  count_);
++          } else {
++            mars_mul_scalar_detail::MulScalarStridedKernel<T>
++                <<<blocks, kThreads, 0, stream>>>(d_out, d_input, scalar,
++                                                  count_, layout_);
++          }
++        },
++        "MarsScalarMul::Run");
++  }
++
++ private:
++  Tensor input_meta_;
++  Tensor out_meta_;
++  double alpha_;
++  std::size_t count_{0};
++  mars_mul_scalar_detail::Layout layout_{};
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/tanh/kernel.h b/src/native/cuda/mars/ops/tanh/kernel.h
+new file mode 100644
+index 0000000..09fcebe
+--- /dev/null
++++ b/src/native/cuda/mars/ops/tanh/kernel.h
+@@ -0,0 +1,70 @@
++#ifndef INFINI_OPS_MARS_TANH_KERNEL_H_
++#define INFINI_OPS_MARS_TANH_KERNEL_H_
++
++#include <cmath>
++#include <stdexcept>
++
++#include "base/tanh.h"
++#include "dispatcher.h"
++#include "native/cuda/mars/caster.cuh"
++#include "native/cuda/mars/runtime_.h"
++
++namespace infini::ops {
++namespace mars {
++
++template <typename T>
++__global__ void TanhKernel(const T* input, T* output, size_t count) {
++  const size_t index =
++      static_cast<size_t>(blockIdx.x) * blockDim.x + threadIdx.x;
++  if (index < count) {
++    using Cast = Caster<Device::Type::kMars>;
++    output[index] =
++        Cast::template Cast<T>(tanhf(Cast::template Cast<float>(input[index])));
++  }
++}
++
++}  // namespace mars
++
++template <>
++class Operator<Tanh, Device::Type::kMars> final : public Tanh {
++ public:
++  static bool supports(const Tensor input, const Tensor out) {
++    return input.device().type() == Device::Type::kMars &&
++           input.device() == out.device() && input.dtype() == out.dtype() &&
++           input.shape() == out.shape() && input.IsContiguous() &&
++           out.IsContiguous() &&
++           (input.dtype() == DataType::kFloat32 ||
++            input.dtype() == DataType::kBFloat16 ||
++            input.dtype() == DataType::kFloat16);
++  }
++
++  Operator(const Tensor input, Tensor out) : Tanh{input, out} {
++    if (!supports(input, out)) {
++      throw std::invalid_argument(
++          "Mars tanh requires matching contiguous floating tensors");
++    }
++  }
++
++  void operator()(const Tensor input, Tensor out) const override {
++    const auto count = out.numel();
++    if (!count) return;
++    constexpr size_t block = 256;
++    const auto stream =
++        static_cast<Runtime<Device::Type::kMars>::Stream>(stream_);
++    using DTypes =
++        List<DataType::kFloat32, DataType::kBFloat16, DataType::kFloat16>;
++    DispatchFunc<DTypes>(
++        {static_cast<int64_t>(out_type_)},
++        [&](auto tag) {
++          using T = TypeMapType<Device::Type::kMars, ListGet<0>(tag)>;
++          mars::TanhKernel<<<(count + block - 1) / block, block, 0, stream>>>(
++              reinterpret_cast<const T*>(input.data()),
++              reinterpret_cast<T*>(out.data()), count);
++        },
++        "Mars tanh");
++  }
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/tril/kernel.h b/src/native/cuda/mars/ops/tril/kernel.h
+new file mode 100644
+index 0000000..e9a4814
+--- /dev/null
++++ b/src/native/cuda/mars/ops/tril/kernel.h
+@@ -0,0 +1,20 @@
++#ifndef INFINI_OPS_MARS_TRIL_KERNEL_H_
++#define INFINI_OPS_MARS_TRIL_KERNEL_H_
++
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/triangular/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<Tril, Device::Type::kMars>
++    : public triangular_detail::CudaTriangular<Runtime<Device::Type::kMars>,
++                                               Tril, false> {
++ public:
++  using triangular_detail::CudaTriangular<Runtime<Device::Type::kMars>, Tril,
++                                          false>::CudaTriangular;
++};
++
++}  // namespace infini::ops
++
++#endif
+diff --git a/src/native/cuda/mars/ops/triu/kernel.h b/src/native/cuda/mars/ops/triu/kernel.h
+new file mode 100644
+index 0000000..a836155
+--- /dev/null
++++ b/src/native/cuda/mars/ops/triu/kernel.h
+@@ -0,0 +1,20 @@
++#ifndef INFINI_OPS_MARS_TRIU_KERNEL_H_
++#define INFINI_OPS_MARS_TRIU_KERNEL_H_
++
++#include "native/cuda/mars/runtime_.h"
++#include "native/cuda/ops/triangular/kernel.h"
++
++namespace infini::ops {
++
++template <>
++class Operator<Triu, Device::Type::kMars>
++    : public triangular_detail::CudaTriangular<Runtime<Device::Type::kMars>,
++                                               Triu, true> {
++ public:
++  using triangular_detail::CudaTriangular<Runtime<Device::Type::kMars>, Triu,
++                                          true>::CudaTriangular;
++};
++
++}  // namespace infini::ops
++
++#endif
