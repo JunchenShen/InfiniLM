@@ -5,6 +5,18 @@ from ..llm.static_scheduler import StaticSchedulerOutput
 from .basic_llm_processor import BasicLLMProcessor
 
 
+def _load_waveform(source, rate):
+    from transformers.audio_utils import load_audio
+
+    try:
+        return load_audio(source, sampling_rate=rate, timeout=30, backend="soundfile")
+    except ValueError as exc:
+        # The Mars image ships Transformers 5.20.2, before the SoundFile backend.
+        if not str(exc).startswith("Unknown backend 'soundfile'"):
+            raise
+    return load_audio(source, sampling_rate=rate, timeout=30, backend="torchaudio")
+
+
 class Gemma4UnifiedProcessor(BasicLLMProcessor):
     def __init__(self, model_dir_path):
         import torch
@@ -62,8 +74,6 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
 
         audio_inputs = {}
         if audios:
-            from transformers.audio_utils import load_audio
-
             extractor = self.processor.feature_extractor
             if self.audio_token_id is None or extractor is None:
                 raise ValueError(
@@ -74,10 +84,7 @@ class Gemma4UnifiedProcessor(BasicLLMProcessor):
                 not isinstance(source, str) for source in audios
             ):
                 raise ValueError(f"Predecoded audio must be sampled at {rate} Hz")
-            waveforms = [
-                load_audio(source, sampling_rate=rate, timeout=30, backend="soundfile")
-                for source in audios
-            ]
+            waveforms = [_load_waveform(source, rate) for source in audios]
             if any(waveform.ndim != 1 or not waveform.size for waveform in waveforms):
                 raise ValueError("Audio input requires non-empty mono waveforms")
             audio_inputs = {"audio": waveforms, "sampling_rate": rate}

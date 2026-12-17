@@ -28,3 +28,35 @@ def test_interleaved_media_spans():
     ]
     with pytest.raises(ValueError, match="media count"):
         processor.get_mm_token_index_list(ids, image_ids=["photo"], audio_ids=["first"])
+
+
+def test_audio_backend_compatibility(monkeypatch):
+    from infinilm.processors.gemma4_unified_processor import _load_waveform
+    from transformers import audio_utils
+
+    calls = []
+    waveform = object()
+
+    def load(source, sampling_rate, timeout, backend):
+        assert (source, sampling_rate, timeout) == ("test.wav", 16000, 30)
+        calls.append(backend)
+        if backend == "soundfile":
+            raise ValueError("Unknown backend 'soundfile'; expected 'torchaudio'.")
+        return waveform
+
+    monkeypatch.setattr(audio_utils, "load_audio", load)
+    assert _load_waveform("test.wav", 16000) is waveform
+    assert calls == ["soundfile", "torchaudio"]
+
+
+def test_audio_decode_errors_propagate(monkeypatch):
+    from infinilm.processors.gemma4_unified_processor import _load_waveform
+    from transformers import audio_utils
+
+    def load(source, **kwargs):
+        assert kwargs["backend"] == "soundfile"
+        raise ValueError("Invalid waveform")
+
+    monkeypatch.setattr(audio_utils, "load_audio", load)
+    with pytest.raises(ValueError, match="Invalid waveform"):
+        _load_waveform("invalid.wav", 16000)
