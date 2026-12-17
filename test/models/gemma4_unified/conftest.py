@@ -5,13 +5,21 @@ from infinilm import LLM
 
 
 @pytest.fixture(scope="session")
-def engine():
+def accelerator():
+    device = os.environ.get("GEMMA4_UNIFIED_DEVICE", "metax")
+    if device not in {"metax", "mars"}:
+        raise ValueError("GEMMA4_UNIFIED_DEVICE must be metax or mars")
+    return device
+
+
+@pytest.fixture(scope="session")
+def engine(accelerator):
     model = os.environ.get("GEMMA4_UNIFIED_MODEL")
     if not model:
-        pytest.skip("Set GEMMA4_UNIFIED_MODEL for MetaX")
+        pytest.skip("Set GEMMA4_UNIFIED_MODEL for MetaX or Mars")
     llm = LLM(
         model_path=model,
-        device="metax",
+        device=accelerator,
         cache_type="static",
         max_batch_size=1,
         max_cache_len=2048,

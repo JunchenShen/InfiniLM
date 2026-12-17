@@ -1,7 +1,7 @@
 from infinilm import _core as core
 
 
-def test_official_encoder_free_config(engine):
+def test_official_encoder_free_config(engine, accelerator):
     native = engine.engine.model_runner.model_engine
     config = native.hf_config
     assert config["model_type"] == "gemma4_unified"
@@ -20,5 +20,5 @@ def test_official_encoder_free_config(engine):
     assert set(weights) == keys
     assert len(weights) == 677
     devices = {core.Tensor(weight).device.type for weight in weights.values()}
-    assert devices == {"metax"}
+    assert devices == {accelerator}
     print(f"Gemma4 Unified loaded {len(weights)} named weights on {devices}")
