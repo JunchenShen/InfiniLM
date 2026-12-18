@@ -26,6 +26,24 @@
   "chunk_gated_delta_rule": {
     "public_api_only": true
   },
+  "clover_block_conv1d": {
+    "public_api_only": true
+  },
+  "clover_coreset": {
+    "public_api_only": true
+  },
+  "clover_live_mask": {
+    "public_api_only": true
+  },
+  "clover_local_memory": {
+    "public_api_only": true
+  },
+  "clover_mask_routes": {
+    "public_api_only": true
+  },
+  "clover_merge_moe": {
+    "public_api_only": true
+  },
   "conv1d": {
     "implementations": "all"
   },

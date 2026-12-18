@@ -18,7 +18,7 @@ The pinned InfiniCCL has no Mars collective backend. Build it with
 `AUTO_DETECT_DEVICES=OFF` and `WITH_OMPI=ON` for linking. This configuration
 covers one rank only.
 
-Apply the Mars patch to InfiniOps `c81cd47117ca87bc7675c18117bb43eb25301670`.
+Apply the Mars patch to InfiniOps `6d7d280180d10533698ec0bc5e98d907eb08b1f7`.
 The patch instantiates the shared CUDA-style providers for Argmax, LayerNorm,
 Linear, Matmul, Tril and Triu on Mars. Tanh and scalar Mul follow the
 existing MetaX patch, with scalar multiplication performed before rounding
