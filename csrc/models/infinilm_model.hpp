@@ -73,6 +73,8 @@ public:
         std::optional<std::vector<infinilm::runtime::Tensor>> audio_features;
         /// Flattened [start, end) audio placeholder spans in the language sequence.
         std::optional<std::vector<size_t>> audio_token_ranges;
+        bool diffusion_preview{false};
+        bool diffusion_expert_budget{false};
     };
 
     struct Output {

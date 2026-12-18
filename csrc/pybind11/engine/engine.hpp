@@ -141,6 +141,7 @@ inline void bind_infer_engine(py::module &m) {
                 return self.forward(frozen_input); }, "Run inference on all ranks with arbitrary arguments")
         .def("reset_cache", [](InferEngine &self, std::shared_ptr<cache::CacheConfig> cfg) { self.reset_cache(cfg ? cfg.get() : nullptr); }, py::arg("cache_config") = py::none(), py::call_guard<py::gil_scoped_release>())
         .def("get_kv_cache", &InferEngine::get_kv_cache, py::call_guard<py::gil_scoped_release>(), "Get per-rank kv cache list")
+        .def("copy_mamba_state", &InferEngine::copy_mamba_state, py::call_guard<py::gil_scoped_release>(), "Copy one mamba state pool row to another on every rank")
         .def("get_nsa_pool_epoch", [](InferEngine &self) {
             py::gil_scoped_release release;
             return self.get_nsa_pool_epoch(); }, "Readonly native VideoNSA raw-pool lifetime stamp")
@@ -240,6 +241,8 @@ inline void bind_infer_engine(py::module &m) {
                     "random_values",
                     "sampling_rows",
                     "nsa_owner_snapshot",
+                    "diffusion_preview",
+                    "diffusion_expert_budget",
                 };
 
                 for (auto &item : kwargs) {
@@ -250,7 +253,11 @@ inline void bind_infer_engine(py::module &m) {
                             "InferEngine.Input got an unexpected keyword argument '" + key + "'");
                     }
 
-                    if (key == "temperature") {
+                    if (key == "diffusion_expert_budget") {
+                        input.diffusion_expert_budget = py::cast<bool>(item.second);
+                    } else if (key == "diffusion_preview") {
+                        input.diffusion_preview = py::cast<bool>(item.second);
+                    } else if (key == "temperature") {
                         input.temperature = py::cast<float>(item.second);
                     } else if (key == "top_p") {
                         input.top_p = py::cast<float>(item.second);
@@ -316,6 +323,8 @@ inline void bind_infer_engine(py::module &m) {
         .def_readwrite("audio_token_ranges", &InferEngine::Input::audio_token_ranges)
         .def_readwrite("target_hidden_states", &InferEngine::Input::target_hidden_states)
         .def_readwrite("sample_all_positions", &InferEngine::Input::sample_all_positions)
+        .def_readwrite("diffusion_preview", &InferEngine::Input::diffusion_preview)
+        .def_readwrite("diffusion_expert_budget", &InferEngine::Input::diffusion_expert_budget)
         .def_readwrite("temperature", &InferEngine::Input::temperature)
         .def_readwrite("top_k", &InferEngine::Input::top_k)
         .def_readwrite("top_p", &InferEngine::Input::top_p)

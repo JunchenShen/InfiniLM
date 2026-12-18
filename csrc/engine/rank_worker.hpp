@@ -40,6 +40,7 @@ class RankWorker {
         COMMIT_W4,
         RUN,
         RESET_CACHE,
+        COPY_MAMBA_STATE,
         COMPILE,
         STOP
     };
@@ -98,6 +99,8 @@ public:
         std::optional<std::vector<std::tuple<float, float, int>>> sampling_rows;
 
         std::optional<nsa::Snapshot> nsa_owner_snapshot;
+        bool diffusion_preview{false};
+        bool diffusion_expert_budget{false};
 
         std::optional<std::vector<infinilm::runtime::Tensor>> image_position_ids;
         /// Valid per-clip audio frames of shape [frames, feature_size].
@@ -160,6 +163,12 @@ public:
     std::uint64_t get_nsa_pool_epoch();
 
     std::vector<infinilm::runtime::Tensor> get_kv_cache();
+
+    /// Copy one state pool row on every layer between two rows of the pool.
+    /// Used by the mamba snapshot pool to save/restore recurrent state
+    /// snapshots at block boundaries; each rank copies its own shard on its
+    /// own device.
+    void copy_mamba_state(size_t src_row, size_t dst_row);
 
     // Compile the model graph if enabled.
     void compile();
@@ -228,6 +237,7 @@ private:
     bool pending_params_strict_ = true;
     Input pending_args_;
     std::unique_ptr<cache::CacheConfig> pending_cache_config_;
+    std::pair<size_t, size_t> pending_mamba_copy_;
 
     // Output (protected by mutex)
     Output output_;
